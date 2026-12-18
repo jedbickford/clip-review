@@ -8,7 +8,7 @@ It is built for [Hermes Agent](https://github.com/NousResearch/hermes-agent) and
 
 ## Why
 
-Typing UI feedback is slow and loses detail. Pointing at the screen and talking is fast, but an agent cannot watch a video. This skill turns the video into evidence an agent can read:
+Typing UI feedback is slow and loses detail. Pointing at the screen and talking is fast, but it’s inefficient for an agent to watch a video. This skill turns the video into evidence an agent can read:
 
 - screenshots only where something changed, so the agent looks at tens of images, not hundreds;
 - a transcript with timestamps, matched to the screenshots that were on screen while you spoke;
