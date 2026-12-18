@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Turn a Zoom Clip into review evidence: screenshots, a transcript and a timeline.
+"""Turn a narrated screen recording into review evidence: screenshots, a transcript and a timeline.
+
+The source is a Zoom Clips share link, a Loom share link, a video file, or a folder
+(the newest video in it is used).
 
 Output is a new folder holding manifest.json, timeline.md, timeline.json, frames/,
 transcript.vtt (when a transcript was found) and audio.m4a (when the clip has sound).
 
 Transcript sources, tried in this order:
-  1. --vtt FILE                      a WebVTT file exported from Zoom
-  2. Zoom's own transcript           through the Clip viewer (needs Playwright + Chromium)
-  3. local speech recognition        faster-whisper on this machine (audio never leaves it)
+  1. --vtt FILE                      a WebVTT file you supply
+  2. a .vtt file beside a local video, with the same name
+  3. Loom's own transcript           downloaded with the video
+  4. Zoom's own transcript           through the Clip viewer (needs Playwright + Chromium)
+  5. local speech recognition        faster-whisper on this machine (audio never leaves it)
 
 Source: https://github.com/jedbickford/clip-review
 """
@@ -70,6 +75,43 @@ def get_clip_id(url):
             or not match):
         raise ValueError("Use an HTTPS Zoom Clips link with /clips/share/ in the path.")
     return match[1]
+
+
+LOOM_PATH = re.compile(r"/(?:share|embed)/([0-9a-f]{32})/?")
+VIDEO_TYPES = (".mp4", ".mov", ".m4v", ".mkv", ".webm")
+
+
+def get_loom_id(url):
+    parts = urlsplit(url)
+    match = LOOM_PATH.fullmatch(parts.path)
+    if (parts.scheme != "https" or parts.username or parts.password
+            or parts.port not in (None, 443)
+            or (parts.hostname or "") not in ("loom.com", "www.loom.com")
+            or not match):
+        raise ValueError("Use an HTTPS Loom link with /share/ in the path.")
+    return match[1]
+
+
+def classify_source(value):
+    """Return (kind, detail): ("zoom", share id), ("loom", video id) or ("file", Path)."""
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", value):
+        host = urlsplit(value).hostname or ""
+        if host == "loom.com" or host.endswith(".loom.com"):
+            return "loom", get_loom_id(value)
+        if host == "zoom.us" or host.endswith(".zoom.us"):
+            return "zoom", get_clip_id(value)
+        raise ValueError("Use a Zoom Clips or Loom share link, or the path of a video or folder.")
+    path = Path(value).expanduser()
+    if path.is_dir():
+        videos = [item for item in path.iterdir()
+                  if item.is_file() and item.suffix.lower() in VIDEO_TYPES
+                  and not item.name.startswith(".")]
+        if not videos:
+            raise ValueError(f"No video ({', '.join(VIDEO_TYPES)}) in that folder.")
+        return "file", max(videos, key=lambda item: item.stat().st_mtime).resolve()
+    if path.is_file():
+        return "file", path.resolve()
+    raise ValueError("Use a Zoom Clips or Loom share link, or the path of a video or folder.")
 
 
 def clip_ref(share_id):
@@ -141,10 +183,10 @@ def yt_dlp_command():
     raise RuntimeError("yt-dlp is not installed.")
 
 
-def download_video(url, share_id, clip_id, settings, destination):
+def download_video(url, kind, share_id, clip_id, settings, destination):
     error = None
     try:
-        token = api_token(settings)
+        token = api_token(settings) if kind == "zoom" else None
         if token:
             request = Request(f"https://api.zoom.us/v2/clips/{clip_id}/download")
             request.add_unredirected_header("Authorization", f"Bearer {token}")
@@ -166,12 +208,14 @@ def download_video(url, share_id, clip_id, settings, destination):
         result = subprocess.run(
             [*yt_dlp_command(), "--ignore-config", "--compat-options", "no-certifi",
              "--no-playlist", "--no-progress",
+             *(["--write-subs", "--sub-langs", "all", "--sub-format", "vtt"]
+               if kind == "loom" else []),
              "--print-to-file", "%(title)s", str(destination.with_suffix(".title")),
              "-o", str(destination), "--", url],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=900,
         )
         if result.returncode == 0 and destination.is_file() and destination.stat().st_size:
-            return "public_zoom_clip"
+            return "public_zoom_clip" if kind == "zoom" else "public_loom_video"
         lines = [line for line in result.stderr.splitlines() if line.strip()]
         # The share link is a credential: keep it out of the message.
         detail = redact(lines[-1], url, share_id)[:300] if lines else ""
@@ -179,7 +223,7 @@ def download_video(url, share_id, clip_id, settings, destination):
         detail = str(exc)
     except subprocess.TimeoutExpired:
         detail = "yt-dlp timed out after 15 minutes."
-    message = ("Public Clip download failed. Check that the Clip is shared with "
+    message = ("Download failed. Check that the recording is shared with "
                "\"anyone with the link\" and that yt-dlp is current.")
     if detail:
         message += f" Last line from yt-dlp: {detail}"
@@ -309,17 +353,40 @@ def transcribe_locally(media, model_name):
     return cues
 
 
-def find_transcript(args, settings, media, target):
+def downloaded_subtitles(media):
+    """Subtitle files yt-dlp saved beside the video (clip.<language>.vtt), English first."""
+    found = sorted(media.parent.glob(media.stem + ".*.vtt"))
+    return sorted(found, key=lambda item: not item.name.split(".")[-2].lower().startswith("en"))
+
+
+def find_transcript(args, settings, kind, url, media, target):
     """Return (cues, source, issues). `issues` says why each earlier source failed."""
     issues = []
     if args.vtt:
         cues = read_vtt(args.vtt)
-        if Path(args.vtt).resolve() != target.resolve():
-            write_vtt(target, cues)
+        write_vtt(target, cues)
         return cues, "supplied_webvtt", issues
-    if args.url and not args.no_zoom_transcript:
+    if kind == "file":
+        beside = media.with_suffix(".vtt")
+        if beside.is_file():
+            try:
+                cues = read_vtt(beside)
+                write_vtt(target, cues)
+                return cues, "webvtt_beside_video", issues
+            except ValueError:
+                issues.append(f"{beside.name}: not a usable WebVTT file.")
+    if kind == "loom":
+        for subtitle in downloaded_subtitles(media):
+            try:
+                cues = read_vtt(subtitle)
+                write_vtt(target, cues)
+                return cues, "loom_transcript", issues
+            except ValueError:
+                continue
+        issues.append("Loom transcript: none was offered for this video.")
+    if kind == "zoom" and not args.no_zoom_transcript:
         try:
-            export_vtt(args.url, settings["ZOOM_BROWSER_PROFILE"], args.headed, target)
+            export_vtt(url, settings["ZOOM_BROWSER_PROFILE"], args.headed, target)
             return read_vtt(target), "zoom_playback_export", issues
         except ImportError:
             issues.append("Zoom transcript: Playwright is not installed.")
@@ -536,9 +603,11 @@ def keep_days(settings):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("url", nargs="?", help="Zoom Clips share URL (optional with --video)")
+    parser.add_argument("source", nargs="?",
+                        help="Zoom Clips or Loom share link, a video file, or a folder "
+                             "(the newest video in it is used)")
     parser.add_argument("--clip-id", help="Zoom API Clip ID if different from the share token")
-    parser.add_argument("--video", type=Path, help="Use an existing local video file")
+    parser.add_argument("--video", type=Path, help="Same as giving a video file as the source")
     parser.add_argument("--vtt", type=Path, help="Use an existing WebVTT transcript")
     parser.add_argument("--out", type=Path, help="Parent directory for the review folder")
     parser.add_argument("--headed", action="store_true", help="Show Chromium while exporting")
@@ -555,8 +624,10 @@ def parse_args(argv=None):
     parser.add_argument("--prune", action="store_true",
                         help="Only delete screenshots and audio from old reviews, then exit")
     args = parser.parse_args(argv)
-    if not args.url and not args.video and not args.prune:
-        parser.error("give a Zoom Clips share URL, or --video FILE")
+    if args.source and args.video:
+        parser.error("give one source: a link or path, or --video FILE")
+    if not args.source and not args.video and not args.prune:
+        parser.error("give a Zoom Clips or Loom share link, or the path of a video or folder")
     return args
 
 
@@ -570,12 +641,17 @@ def main(argv=None):
         print(json.dumps({"pruned": pruned}))
         return
 
-    share_id = get_clip_id(args.url) if args.url else None
-    clip_id = args.clip_id or share_id
+    if args.video:
+        if not args.video.expanduser().is_file():
+            raise ValueError("The --video file does not exist.")
+        kind, detail = "file", args.video.expanduser().resolve()
+    else:
+        kind, detail = classify_source(args.source)
+    url = args.source if kind in ("zoom", "loom") else None
+    share_id = detail if url else None
+    clip_id = (args.clip_id or share_id) if kind == "zoom" else None
     if clip_id and (not re.fullmatch(r"[A-Za-z0-9_.-]+", clip_id) or clip_id in (".", "..")):
         raise ValueError("Invalid Zoom API Clip ID.")
-    if args.video and not args.video.expanduser().is_file():
-        raise ValueError("The --video file does not exist.")
     if args.vtt:
         args.vtt = args.vtt.expanduser()
         read_vtt(args.vtt)                      # fail before any download
@@ -585,12 +661,12 @@ def main(argv=None):
         # The downloaded video lives only in this temporary folder and is deleted on exit.
         with tempfile.TemporaryDirectory(prefix="clip-review-") as temp:
             title = ""
-            if args.video:
-                video, video_source = args.video.expanduser().resolve(), "local_video"
+            if kind == "file":
+                video, video_source = detail, "local_video"   # the user's file is left alone
                 title = video.stem
             else:
                 video = Path(temp) / "clip.mp4"
-                video_source = download_video(args.url, share_id, clip_id, settings, video)
+                video_source = download_video(url, kind, share_id, clip_id, settings, video)
                 title_file = video.with_suffix(".title")
                 if title_file.is_file():
                     title = title_file.read_text(encoding="utf-8", errors="replace").strip()
@@ -603,7 +679,7 @@ def main(argv=None):
             frames, total_seconds = extract_frames(
                 video, folder, args.max_width, max_seconds, args.all_frames)
             cues, transcript_source, issues = find_transcript(
-                args, settings, video, folder / "transcript.vtt")
+                args, settings, kind, url, video, folder / "transcript.vtt")
             # Audio is kept only when there is no transcript yet, so one can be made later.
             audio = None if cues else extract_audio(video, folder)
         write_timeline(folder, cues, frames, total_seconds)
@@ -614,8 +690,9 @@ def main(argv=None):
             "clip_ref": clip_ref(share_id) if share_id else None,
             "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
             "created_epoch": int(now),
+            "source": kind,
             "video_source": video_source,
-            "video_kept": False,
+            "video_kept": False if kind != "file" else "not copied; the original file is untouched",
             "transcript_source": transcript_source,
             "transcript_issues": issues,
             "audio": audio,

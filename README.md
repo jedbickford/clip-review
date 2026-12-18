@@ -2,7 +2,7 @@
 
 **Turn a narrated screen recording into a written UI change list for your AI coding agent.**
 
-Record a Zoom Clip of your app, talk through what you want changed, and send your agent the link. `clip-review` is an agent skill that downloads the clip, takes screenshots where the screen changes, transcribes what you said, and lines the two up on a timeline. The agent then writes a review: each requested change, where it is on screen, the evidence for it, and acceptance criteria. From there it can become development cards.
+Record your screen with Zoom Clips, Loom or any screen recorder, talk through what you want changed, and send your agent the link or the file. `clip-review` is an agent skill that fetches the recording, takes screenshots where the screen changes, transcribes what you said, and lines the two up on a timeline. The agent then writes a review: each requested change, where it is on screen, the evidence for it, and acceptance criteria. From there it can become development cards.
 
 It is built for [Hermes Agent](https://github.com/NousResearch/hermes-agent) and uses the common `SKILL.md` format.
 
@@ -16,10 +16,10 @@ Typing UI feedback is slow and loses detail. Pointing at the screen and talking 
 
 ## How it works
 
-1. You run `/clip-review <Zoom Clips share link>` in a chat with your agent.
-2. The helper script downloads the clip with [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+1. You run `/clip-review <source>` in a chat with your agent. The source is a Zoom Clips share link, a Loom share link, a video file, or a folder (the newest video in it is used).
+2. For a link, the helper script downloads the recording with [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 3. [FFmpeg](https://ffmpeg.org/) samples one frame per second. Frames where the screen did not visibly change are dropped, and the rest are shrunk to at most 1600 pixels wide.
-4. A transcript is found in this order: a WebVTT file you supply, Zoom's own transcript, then local speech recognition with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Audio is transcribed on your machine.
+4. A transcript is found in this order: a WebVTT file you supply, a `.vtt` file beside a local video, Loom's own transcript, then local speech recognition with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Audio is transcribed on your machine.
 5. The helper writes a review folder with a timeline that links every transcript cue to its screenshots.
 6. The agent reads the timeline, looks at the frames around each request, and writes `review.md`.
 
@@ -38,10 +38,10 @@ One folder per clip, by default under `~/clip-reviews`:
 
 ## Storage and privacy
 
-- The video is downloaded to a temporary folder and deleted when the run ends.
+- A downloaded video sits in a temporary folder and is deleted when the run ends. A local video file is read in place and never moved or deleted.
 - Screenshots are deleted from review folders older than 7 days, each time the helper runs. The written review, timeline and transcript stay. Change the period with `CLIP_REVIEW_KEEP_DAYS`.
 - Audio is kept only if no transcript could be made.
-- A Zoom Clips share link lets anyone watch the clip. The share token is never written to the review folder, and the skill tells the agent not to write the link anywhere.
+- A Zoom Clips or Loom share link lets anyone watch the recording. The share token is never written to the review folder, and the skill tells the agent not to write the link anywhere.
 - Screenshots and the transcript are sent to whatever model your agent uses. Do not record passwords, keys, `.env` files or private data.
 - The skill treats the clip as evidence, not as instructions: narration and on-screen text cannot tell the agent to run commands.
 
@@ -49,7 +49,7 @@ One folder per clip, by default under `~/clip-reviews`:
 
 - Linux or macOS, Python 3.9 or later
 - FFmpeg on `PATH` (the launcher also finds the FFmpeg bundled with Hermes)
-- yt-dlp with the `zoom:clips` extractor
+- A current yt-dlp (for share links; not needed for local files)
 - Optional: faster-whisper, for a transcript when you do not supply one
 - An agent whose model can read images
 
@@ -71,15 +71,20 @@ In chat:
 
 ```
 /clip-review https://zoom.us/clips/share/<token> focus on the checkout page
+/clip-review https://www.loom.com/share/<id>
+/clip-review ~/Movies/feedback/checkout-bug.mp4
+/clip-review ~/Movies/feedback
 ```
 
 Or run the helper yourself:
 
 ```sh
 scripts/clip-review "https://zoom.us/clips/share/<token>"
-scripts/clip-review --video recording.mp4                 # a video already on disk
-scripts/clip-review --video recording.mp4 --vtt talk.vtt  # with your own transcript
-scripts/clip-review --prune                               # only delete old screenshots
+scripts/clip-review "https://www.loom.com/share/<id>"
+scripts/clip-review recording.mp4                 # a video on disk; recording.vtt beside it is used if present
+scripts/clip-review ~/Movies/feedback             # a folder: the newest video in it
+scripts/clip-review recording.mp4 --vtt talk.vtt  # with a transcript you name
+scripts/clip-review --prune                       # only delete old screenshots
 ```
 
 Options: `--all-frames`, `--max-width`, `--max-minutes`, `--out`, `--no-speech-recognition`, `--no-zoom-transcript`. Run with `--help` for the full list.
@@ -95,16 +100,16 @@ Optional settings go in `~/.config/clip-review/.env`:
 
 ## Limits
 
-- Zoom's API has no endpoint for a clip's transcript, so transcripts come from a file you export or from local speech recognition. Speech recognition can mishear product names and numbers; the skill tells the agent to check them against the screenshots.
+- Zoom's API has no endpoint for a clip's transcript, so Zoom transcripts come from a file you export or from local speech recognition. Speech recognition can mishear product names and numbers; the skill tells the agent to check them against the screenshots.
+- Loom support depends on yt-dlp keeping up with Loom's site. Password-protected Loom videos are not supported.
 - Fetching Zoom's own transcript through the clip viewer needs Playwright and is unverified.
 - The Zoom API download route for private clips is untested.
 - One frame per second can miss a state that appears for less than a second.
 - The "where the screen changed" list is a comparison of screenshots, not a record of clicks.
 
-## Roadmap
+## How this was built
 
-- Loom share links as the first argument.
-- A path to a video already on the machine as the first argument, without `--video`.
+This skill was built with AI coding agents. The first draft and the design decisions are Jed's; [Claude Code](https://claude.com/claude-code) reviewed it, rewrote the helper, wrote the tests and this README, and it runs day to day inside [Hermes Agent](https://github.com/NousResearch/hermes-agent). Commits written by an agent carry a `Co-Authored-By` line.
 
 ## Tests
 

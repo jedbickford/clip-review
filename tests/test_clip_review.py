@@ -48,6 +48,45 @@ class UrlTests(unittest.TestCase):
         self.assertNotIn("Secret", ref)
 
 
+class SourceTests(unittest.TestCase):
+    def test_links(self):
+        loom = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(cr.classify_source(f"https://www.loom.com/share/{loom}"), ("loom", loom))
+        self.assertEqual(cr.classify_source(f"https://loom.com/embed/{loom}?sid=1"), ("loom", loom))
+        self.assertEqual(cr.classify_source("https://us02web.zoom.us/clips/share/Ab-1"), ("zoom", "Ab-1"))
+        for url in ("https://example.com/video.mp4", "http://www.loom.com/share/" + loom,
+                    "https://www.loom.com/share/short", "https://loom.com.evil.io/share/" + loom,
+                    "https://www.loom.com/looms/videos", "file:///etc/passwd",
+                    "https://zoom.us/rec/share/abc"):
+            with self.assertRaises(ValueError, msg=url):
+                cr.classify_source(url)
+
+    def test_file_and_folder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            old, new, other = folder / "old.mp4", folder / "New Take.MOV", folder / "notes.txt"
+            for index, item in enumerate((old, new, other)):
+                item.write_bytes(b"x")
+                os.utime(item, (1000 + index, 1000 + index))
+            (folder / ".hidden.mp4").write_bytes(b"x")
+            self.assertEqual(cr.classify_source(str(old)), ("file", old))
+            self.assertEqual(cr.classify_source(str(folder)), ("file", new))   # newest video
+            empty = folder / "empty"
+            empty.mkdir()
+            with self.assertRaises(ValueError):
+                cr.classify_source(str(empty))
+            with self.assertRaises(ValueError):
+                cr.classify_source(str(folder / "missing.mp4"))
+
+    def test_downloaded_subtitles_prefers_english(self):
+        with tempfile.TemporaryDirectory() as temp:
+            video = Path(temp) / "clip.mp4"
+            for name in ("clip.de.vtt", "clip.en-US.vtt", "clip.title", "other.en.vtt"):
+                (Path(temp) / name).write_text("x")
+            self.assertEqual([p.name for p in cr.downloaded_subtitles(video)],
+                             ["clip.en-US.vtt", "clip.de.vtt"])
+
+
 class VttTests(unittest.TestCase):
     def write(self, text):
         handle = tempfile.NamedTemporaryFile("w", suffix=".vtt", delete=False, encoding="utf-8")
@@ -235,6 +274,27 @@ class EndToEndTests(unittest.TestCase):
                              ["frames/00-00-05.jpg"])
             self.assertEqual(jpeg_width(folder / "frames/00-00-00.jpg"), 1600)   # shrunk from 1920
             self.assertIn("frames/00-00-05.jpg", (folder / "timeline.md").read_text())
+
+    def test_folder_source_with_vtt_beside_the_video(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            inbox = temp / "inbox"
+            inbox.mkdir()
+            video = inbox / "Checkout feedback.mp4"
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "color=c=green:s=640x360:d=4:r=10", "-pix_fmt", "yuv420p", str(video)],
+                check=True)
+            (inbox / "Checkout feedback.vtt").write_text(VTT.split("00:00:06")[0], encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(Path(cr.__file__)), str(inbox), "--out", str(temp / "out")],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            manifest = json.loads(Path(json.loads(result.stdout)["manifest"]).read_text())
+            self.assertEqual(manifest["transcript_source"], "webvtt_beside_video")
+            self.assertEqual(manifest["source"], "file")
+            self.assertEqual(manifest["title"], "Checkout feedback")
+            self.assertTrue(video.is_file())               # the original is left alone
 
     def test_failure_leaves_no_folder(self):
         with tempfile.TemporaryDirectory() as temp:
