@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs clip_review.py with what it needs:
+#   - Python: $CLIP_REVIEW_PYTHON, else the Python that ships with Hermes, else python3
+#   - yt-dlp and faster-whisper: from $CLIP_REVIEW_SITE (default ~/.local/share/clip-review/site)
+#   - ffmpeg: from PATH, else the ffmpeg that ships with Hermes
+# Hermes keeps its tools in versioned folders, so the newest match is taken each run.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+site="${CLIP_REVIEW_SITE:-$HOME/.local/share/clip-review/site}"
+newest() { ls -d $1 2>/dev/null | sort -V | tail -n 1; }
+for tools in "${HERMES_HOME:-$HOME/.hermes}/tools" "$HOME/.hermes/tools"; do
+  [ -d "$tools" ] && break
+done
+py=${CLIP_REVIEW_PYTHON:-}
+[ -n "$py" ] || py=$(newest "$tools/python-3.*/bin/python3")
+[ -n "$py" ] || py=python3
+if ! command -v ffmpeg >/dev/null 2>&1; then
+  ff=$(newest "$tools/ffmpeg-*/bin")
+  [ -n "$ff" ] && PATH="$ff:$PATH" && export PATH
+fi
+[ -d "$site" ] && PYTHONPATH="$site${PYTHONPATH:+:$PYTHONPATH}" && export PYTHONPATH
+exec "$py" "$here/clip_review.py" "$@"
