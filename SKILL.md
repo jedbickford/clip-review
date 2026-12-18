@@ -39,6 +39,8 @@ Run the helper with the source as one quoted argument:
 "${HERMES_SKILL_DIR}/scripts/clip-review" "$SOURCE"
 ```
 
+Speech recognition uses a model already on this machine and downloads one only if none is cached. Set `CLIP_REVIEW_OFFLINE=1` to forbid the download.
+
 It prints one line of JSON with the path to `manifest.json` in a new review folder. Every Clip gets its own folder under `~/clip-reviews`, named `clip-<date>-<time>-<title>-<code>`. The folder holds:
 
 | File | What it is |
@@ -80,10 +82,10 @@ If the download fails, the recording is probably not shared with "anyone with th
 ## 3. Read the evidence
 
 1. Read `timeline.md` from start to end before judging anything. People often correct themselves later in a Clip.
-2. For every cue that asks for something, look at its frames with your image tool (`vision_analyze` on the file path), plus the frame before and the frame after, so you see what led to it and what it caused.
-3. Use the "Where the screen changed" list at the end of `timeline.md` to find where the user acted. A small changed area is often a click, typed text or a selection; look there in the frame for the cursor or highlight. It is a hint from comparing screenshots, not a record of clicks.
-4. Do not open every frame. Skip the frames of cues that ask for nothing.
-5. If a detail is too small to read, say so. Do not guess at text you cannot read.
+2. For each request, use the cue links and the "Where the screen changed" list to pick the relevant frames. Inspect them with `vision_analyze` on the file paths, including nearby retained frames before and after the action. A small changed area can help locate a cursor or selection, but is not a click log. When narration says "this text" or "down here," use the selection or pointer to identify the area; do not infer exact alignment or spacing from it.
+3. For a state-dependent request, compare what is visible before setup, immediately after setup, and in the next user interaction. A return to a welcome screen does not establish that a mode ended; report the state shown, and distinguish "not shown in the clip" from "does not exist."
+4. Skip unrelated frames. Inspect potentially sensitive sequences one frame at a time so the stop-on-private-data rule can take effect before more frames are opened.
+5. If a detail is too small to read, say so. If the route path is not visible, use the observed navigation labels instead of guessing the URL.
 
 ## 4. Write the review
 
@@ -97,8 +99,8 @@ Save `review.md` next to the manifest. Start it with the Clip's title, the date,
 
 Keep these apart, and label them:
 
-- direct requests, and ideas the user only floated;
-- what they said, and what you inferred;
+- direct requests, tentative ideas, and positive feedback about existing behavior; count only direct requests;
+- what they said, what you inferred, and any proposed design you are recommending but they have not approved;
 - open decisions, unreadable details, and anything the one-second sampling may have missed.
 
 Use the code repository only if you already have access and exact component paths would help.

@@ -344,7 +344,13 @@ def transcribe_locally(media, model_name):
     audio = numpy.frombuffer(raw, dtype=numpy.float32)
     if not audio.size:
         raise ValueError("The video has no audio.")
-    model = WhisperModel(model_name or "base", device="cpu", compute_type="int8")
+    options = {"device": "cpu", "compute_type": "int8"}
+    try:        # a model already on this machine: no network
+        model = WhisperModel(model_name or "base", local_files_only=True, **options)
+    except Exception:
+        if os.environ.get("CLIP_REVIEW_OFFLINE") or os.environ.get("HF_HUB_OFFLINE"):
+            raise RuntimeError("the speech model is not cached and downloads are off") from None
+        model = WhisperModel(model_name or "base", **options)
     segments, _info = model.transcribe(audio, vad_filter=True)
     cues = [{"start": vtt_time(segment.start), "end": vtt_time(segment.end),
              "text": segment.text.strip()} for segment in segments if segment.text.strip()]

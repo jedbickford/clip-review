@@ -101,7 +101,8 @@ Optional settings go in `~/.config/clip-review/.env`:
 ## Limits
 
 - Zoom's API has no endpoint for a clip's transcript, so Zoom transcripts come from a file you export or from local speech recognition. Speech recognition can mishear product names and numbers; the skill tells the agent to check them against the screenshots.
-- Loom support depends on yt-dlp keeping up with Loom's site. Password-protected Loom videos are not supported.
+- Loom support depends on yt-dlp keeping up with Loom's site. In December 2026 yt-dlp downloaded Loom videos but could not fetch Loom's transcript, so local speech recognition was used. Password-protected Loom videos are not supported.
+- A webcam bubble in the recording moves all the time, so nearly every second counts as a screen change and more screenshots are kept.
 - Fetching Zoom's own transcript through the clip viewer needs Playwright and is unverified.
 - The Zoom API download route for private clips is untested.
 - One frame per second can miss a state that appears for less than a second.
